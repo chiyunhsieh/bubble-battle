@@ -24,7 +24,7 @@ def ask(r,p):
  if not p['deck']:p['deck']=random.sample(range(len(r['qs'])),len(r['qs']))
  q=r['qs'][p['deck'].pop()];p['q']=dict(q,opts=random.sample(q['opts'],4),id=secrets.token_hex(8))
 def reset(p):
- p.update(xy=spawn(),study=0,play=0,correct=0,attempts=0,combo=0,charges=0,shield=0,waves=0,splits=0,split=0,boost=0,dead=0,safe=3,mass=0,dx=0,dy=0,seen=time.monotonic(),wrong=[],deck=[],q=None,next=0,feedback='')
+ p.update(xy=spawn(),study=0,play=0,correct=0,attempts=0,combo=0,charges=0,shield=0,waves=0,splits=0,split=0,boost=0,dead=0,safe=3,mass=0,dx=0,dy=0,seen=time.monotonic(),wrong=[],deck=[],q=None,next=0,feedback='',audio={})
 def score(r,p):return round((p['study']*r['weight']+p['play']*(100-r['weight']))/100,1)
 def results(r):return sorted([dict(name=p['name'],team=p['team'],score=score(r,p),correct=p['correct'],attempts=p['attempts'],wrong=p['wrong']) for p in r['players'].values()],key=lambda p:-p['score'])
 def finish(r):
@@ -35,9 +35,11 @@ def move(p,dx,dy,s,dt):
  if n:p['xy']=[max(15,min(W-15,p['xy'][0]+dx/n*s*dt)),max(15,min(H-15,p['xy'][1]+dy/n*s*dt))]
 def dist(a,b):return math.dist(a['xy'],b['xy'])
 def enemy(r,a,b):return r['mode']=='solo' or r['mode']=='team' and a['team']!=b['team']
+def sound(p,k):
+ e=p.setdefault('audio',{});e[k]=e.get(k,0)+1
 def hit(a,b):
- if b['shield']:b['shield']=0;b['safe']=2;return
- n=min(40,b['play']);b['play']-=n;a['play']+=n;b.update(dead=3,mass=0,boost=0,split=0)
+ if b['shield']:b['shield']=0;b['safe']=2;sound(b,'block');return
+ n=min(40,b['play']);b['play']-=n;a['play']+=n;b.update(dead=3,mass=0,boost=0,split=0);sound(a,'eat');sound(b,'eaten')
 def tick(r,dt):
  if r['phase']!='running':return
  old=r['left'];r['left']=max(0,old-dt);r['zone']=115*(1-r['left']/r['duration']) if r['shrink'] else 0
@@ -45,15 +47,15 @@ def tick(r,dt):
  for p in ps:
   for k in ['safe','boost','split','dead']:p[k]=max(0,p[k]-dt)
   if p['dead']:continue
-  if p.get('wasdead'):p['xy']=spawn();p['safe']=3;p['wasdead']=False
+  if p.get('wasdead'):p['xy']=spawn();p['safe']=3;p['wasdead']=False;sound(p,'revive')
   if now-p['seen']<1:move(p,p['dx'],p['dy'],260 if p['boost'] else 155 if p['split'] else 125,dt)
   z=r['zone'];x,y=p['xy'];rad=15+min(22,p['mass']/9)
   if z and not(z<x<W-z and z<y<H-z):move(p,W/2-x,H/2-y,95,dt);p['mass']=max(0,p['mass']-dt*8)
   for i,d in enumerate(r['dots']):
    if math.dist(p['xy'],d)<rad+4 or p['split'] and math.dist([x+35,y],d)<16:p['play']+=2;p['mass']+=1;r['dots'][i]=spawn()
   if r['mode']=='boss' and int(old/8)!=int(r['left']/8) and math.dist(p['xy'],[W/2,H/2])<130 and not p['safe']:
-   if p['shield']:p['shield']=0
-   else:p['dead']=3;p['wasdead']=True;p['mass']=0
+   if p['shield']:p['shield']=0;sound(p,'block')
+   else:p['dead']=3;p['wasdead']=True;p['mass']=0;sound(p,'eaten')
  for i,a in enumerate(ps):
   for b in ps[i+1:]:
    if a['dead'] or b['dead'] or a['safe'] or b['safe'] or not enemy(r,a,b):continue
@@ -69,9 +71,9 @@ def loop():
   last=now
 threading.Thread(target=loop,daemon=True).start()
 def state(r,p,host):
- out={k:r[k] for k in ['code','phase','mode','duration','left','boss','zone','dots','weight']};out['players']=[dict(name=a['name'],team=a['team'],xy=a['xy'],mass=a['mass'],dead=a['dead'],safe=a['safe'],boost=a['boost'],shield=a['shield'],split=a['split'],score=score(r,a),id=a['public']) for i,a in r['players'].items()];out['ranking']=[{k:v for k,v in a.items() if k!='wrong'} for a in results(r)]
+ out={k:r[k] for k in ['code','phase','mode','duration','left','boss','zone','dots','weight']};out['round']=r.get('round','');out['players']=[dict(name=a['name'],team=a['team'],xy=a['xy'],mass=a['mass'],dead=a['dead'],safe=a['safe'],boost=a['boost'],shield=a['shield'],split=a['split'],score=score(r,a),id=a['public']) for i,a in r['players'].items()];out['ranking']=[{k:v for k,v in a.items() if k!='wrong'} for a in results(r)]
  if p:
-  out['public']=p['public'];out['me']={k:p[k] for k in ['correct','attempts','combo','charges','waves','splits','shield','feedback','dead','wrong']};out['q']={k:v for k,v in p['q'].items() if k!='answer'} if p['q'] and time.monotonic()>=p['next'] else None
+  out['public']=p['public'];out['me']={k:p[k] for k in ['correct','attempts','combo','charges','waves','splits','shield','feedback','dead','wrong','audio']};out['q']={k:v for k,v in p['q'].items() if k!='answer'} if p['q'] and time.monotonic()>=p['next'] else None
  if host:out['bank']=r['bank'];out['shrink']=r['shrink'];out['results']=results(r) if r['phase']=='finished' else []
  return out
 def action(a):
@@ -88,7 +90,7 @@ def action(a):
   if op=='history':
    with db() as c:return [json.loads(x[0]) for x in c.execute('select data from history where code=? order by rowid desc limit 100',(code,))]
   if op=='start':
-   assert r['phase'] in ['lobby','finished'] and r['players'],'需要玩家且比賽尚未開始';bank=str(a.get('bank',r['bank']))[:100000];qs=parse(bank);assert qs,'題庫不足';mode=a.get('mode','solo');assert mode in ['solo','team','boss'],'模式錯誤';r.update(bank=bank,qs=qs,mode=mode,duration=max(30,min(300,int(a.get('duration',120)))),weight=max(0,min(100,int(a.get('weight',70)))),shrink=bool(a.get('shrink')),phase='running',dots=[spawn() for _ in range(100)],zone=0,boss=len(r['players'])*250);r['left']=r['duration'];
+   assert r['phase'] in ['lobby','finished'] and r['players'],'需要玩家且比賽尚未開始';bank=str(a.get('bank',r['bank']))[:100000];qs=parse(bank);assert qs,'題庫不足';mode=a.get('mode','solo');assert mode in ['solo','team','boss'],'模式錯誤';r.update(bank=bank,qs=qs,mode=mode,duration=max(30,min(300,int(a.get('duration',120)))),weight=max(0,min(100,int(a.get('weight',70)))),shrink=bool(a.get('shrink')),phase='running',dots=[spawn() for _ in range(100)],zone=0,boss=len(r['players'])*250);r['left']=r['duration'];r['round']=secrets.token_hex(8);
    for x in r['players'].values():reset(x);ask(r,x)
    save(r)
   elif op=='pause' and r['phase']=='running':r['phase']='paused'
@@ -105,24 +107,24 @@ def action(a):
  elif op=='answer':
   q=p['q'];assert q and a.get('id')==q['id'] and time.monotonic()>=p['next'],'題目已更新';v=a.get('value');assert v in q['opts'],'無效選項';p['attempts']+=1
   if v==q['answer']:
-   p['correct']+=1;p['combo']+=1;p['study']+=30;p['mass']+=10;p['charges']=min(5,p['charges']+1);p['feedback']='答對！+30 答題分';c=p['combo'];
-   if c%2==0:p['shield']=1
+   p['correct']+=1;p['combo']+=1;p['study']+=30;p['mass']+=10;p['charges']=min(5,p['charges']+1);sound(p,'correct');p['feedback']='答對！+30 答題分';c=p['combo'];
+   if c%2==0:p['shield']=1;sound(p,'shield')
    if c%3==0:p['waves']=min(3,p['waves']+1)
    if c%5==0:p['splits']=min(2,p['splits']+1)
    if r['mode']=='boss':r['boss']=max(0,r['boss']-35)
-  else:p['combo']=0;p['wrong'].append(dict(text=q['text'],answer=q['answer'],chosen=v));p['feedback']='正解：'+q['answer']
+  else:sound(p,'wrong');p['combo']=0;p['wrong'].append(dict(text=q['text'],answer=q['answer'],chosen=v));p['feedback']='正解：'+q['answer']
   ask(r,p);p['next']=time.monotonic()+.7
  elif op=='skill' and not p['dead']:
   k=a.get('skill')
-  if k=='dash' and p['charges'] and not p['boost']:p['charges']-=1;p['boost']=3
-  if k=='split' and p['splits'] and not p['split']:p['splits']-=1;p['split']=8
+  if k=='dash' and p['charges'] and not p['boost']:p['charges']-=1;p['boost']=3;sound(p,'dash')
+  if k=='split' and p['splits'] and not p['split']:p['splits']-=1;p['split']=8;sound(p,'split')
   if k=='wave' and p['waves']:
-   p['waves']-=1
+   p['waves']-=1;sound(p,'wave')
    if r['mode']=='boss':r['boss']=max(0,r['boss']-80)
    else:
     for b in r['players'].values():
      if b is not p and not b['dead'] and enemy(r,p,b) and dist(p,b)<145:
-      if b['shield']:b['shield']=0
+      if b['shield']:b['shield']=0;sound(b,'block')
       else:n=min(15,b['play']);b['play']-=n;p['play']+=n;b['mass']=max(0,b['mass']-12)
  return state(r,p,host)
 class Handler(BaseHTTPRequestHandler):
