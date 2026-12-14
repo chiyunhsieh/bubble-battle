@@ -1,5 +1,6 @@
 import os, json, time, math, random, secrets, sqlite3, threading
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import asyncio
+from aiohttp import web, WSMsgType
 from pathlib import Path
 ROOT=Path(__file__).parent
 DB=os.getenv('DB_PATH',str(ROOT/'battle.db'))
@@ -11,7 +12,7 @@ def save(r):
  with db() as c:c.execute('insert or replace into rooms values (?,?)',(r['code'],json.dumps({k:r[k] for k in ['code','host','bank','mode','duration','weight','shrink']})))
 with db() as c:
  for code,data in c.execute('select * from rooms'):rooms[code]=dict(json.loads(data),phase='lobby',players={},dots=[],left=0,boss=0,zone=0)
-def spawn():return [random.uniform(25,W-25),random.uniform(25,H-25)]
+def spawn():return [round(random.uniform(25,W-25),2),round(random.uniform(25,H-25),2)]
 def parse(s):
  rows=[[x.strip() for x in l.replace('，',',').split(',')] for l in s.splitlines() if l.strip()]; pairs=[x for x in rows if len(x)==2 and all(x)]; out=[dict(text=x[0],answer=x[1],opts=x[1:]) for x in rows if len(x)==5 and all(x) and len(set(x[1:]))==4]
  for p in pairs:
@@ -24,7 +25,7 @@ def ask(r,p):
  if not p['deck']:p['deck']=random.sample(range(len(r['qs'])),len(r['qs']))
  q=r['qs'][p['deck'].pop()];p['q']=dict(q,opts=random.sample(q['opts'],4),id=secrets.token_hex(8))
 def reset(p):
- p.update(xy=spawn(),study=0,play=0,correct=0,attempts=0,combo=0,charges=0,shield=0,waves=0,splits=0,split=0,boost=0,dead=0,safe=3,mass=0,dx=0,dy=0,seen=time.monotonic(),wrong=[],deck=[],q=None,next=0,feedback='',audio={})
+ p.update(xy=spawn(),study=0,play=0,correct=0,attempts=0,combo=0,charges=0,shield=0,waves=0,splits=0,split=0,boost=0,dead=0,safe=3,mass=0,dx=0,dy=0,seen=time.monotonic(),wrong=[],wasdead=False,deck=[],q=None,next=0,feedback='',audio={})
 def score(r,p):return round((p['study']*r['weight']+p['play']*(100-r['weight']))/100,1)
 def results(r):return sorted([dict(name=p['name'],team=p['team'],score=score(r,p),correct=p['correct'],attempts=p['attempts'],wrong=p['wrong']) for p in r['players'].values()],key=lambda p:-p['score'])
 def finish(r):
@@ -71,9 +72,9 @@ def loop():
   last=now
 threading.Thread(target=loop,daemon=True).start()
 def state(r,p,host):
- out={k:r[k] for k in ['code','phase','mode','duration','left','boss','zone','dots','weight']};out['round']=r.get('round','');out['players']=[dict(name=a['name'],team=a['team'],xy=a['xy'],mass=a['mass'],dead=a['dead'],safe=a['safe'],boost=a['boost'],shield=a['shield'],split=a['split'],score=score(r,a),id=a['public']) for i,a in r['players'].items()];out['ranking']=[{k:v for k,v in a.items() if k!='wrong'} for a in results(r)]
+ out={k:r[k] for k in ['code','phase','mode','duration','left','boss','zone','dots','weight']};out['round']=r.get('round','');out['players']=[dict(name=a['name'],team=a['team'],xy=[round(v,2) for v in a['xy']],mass=a['mass'],dead=a['dead'],safe=a['safe'],boost=a['boost'],shield=a['shield'],split=a['split'],score=score(r,a),id=a['public']) for i,a in r['players'].items()];out['ranking']=sorted([dict(name=a['name'],team=a['team'],score=score(r,a),correct=a['correct'],attempts=a['attempts']) for a in r['players'].values()],key=lambda a:-a['score'])
  if p:
-  out['public']=p['public'];out['me']={k:p[k] for k in ['correct','attempts','combo','charges','waves','splits','shield','feedback','dead','wrong','audio']};out['q']={k:v for k,v in p['q'].items() if k!='answer'} if p['q'] and time.monotonic()>=p['next'] else None
+  out['public']=p['public'];out['me']={k:p[k] for k in ['correct','attempts','combo','charges','waves','splits','shield','feedback','dead','audio']};out['me']['wrong']=p['wrong'] if r['phase']=='finished' else [];out['q']={k:v for k,v in p['q'].items() if k!='answer'} if p['q'] and time.monotonic()>=p['next'] else None
  if host:out['bank']=r['bank'];out['shrink']=r['shrink'];out['results']=results(r) if r['phase']=='finished' else []
  return out
 def action(a):
@@ -104,6 +105,7 @@ def action(a):
  assert p and r['phase']=='running','比賽尚未進行'
  if op=='move':
   p['dx']=max(-1,min(1,float(a.get('dx',0))));p['dy']=max(-1,min(1,float(a.get('dy',0))));p['seen']=time.monotonic()
+  if a.get('_fast'):return None
  elif op=='answer':
   q=p['q'];assert q and a.get('id')==q['id'] and time.monotonic()>=p['next'],'題目已更新';v=a.get('value');assert v in q['opts'],'無效選項';p['attempts']+=1
   if v==q['answer']:
@@ -113,7 +115,7 @@ def action(a):
    if c%5==0:p['splits']=min(2,p['splits']+1)
    if r['mode']=='boss':r['boss']=max(0,r['boss']-35)
   else:sound(p,'wrong');p['combo']=0;p['wrong'].append(dict(text=q['text'],answer=q['answer'],chosen=v));p['feedback']='正解：'+q['answer']
-  ask(r,p);p['next']=time.monotonic()+.7
+  ask(r,p);p['next']=time.monotonic()+.25
  elif op=='skill' and not p['dead']:
   k=a.get('skill')
   if k=='dash' and p['charges'] and not p['boost']:p['charges']-=1;p['boost']=3;sound(p,'dash')
@@ -127,15 +129,50 @@ def action(a):
       if b['shield']:b['shield']=0;sound(b,'block')
       else:n=min(15,b['play']);b['play']-=n;p['play']+=n;b['mass']=max(0,b['mass']-12)
  return state(r,p,host)
-class Handler(BaseHTTPRequestHandler):
- def do_GET(self):
-  path=self.path.split('?')[0];f=ROOT/('solo.html' if path=='/solo' else 'index.html');self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.end_headers();self.wfile.write(f.read_bytes())
- def do_POST(self):
-  try:
-   n=int(self.headers.get('Content-Length',0));assert 0<n<200000,'請求過大';a=json.loads(self.rfile.read(n));
-   with lock:out=action(a)
-   status=200
-  except (AssertionError,ValueError,TypeError,KeyError) as e:status=400;out={'error':str(e)}
-  self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.end_headers();self.wfile.write(json.dumps(out,ensure_ascii=False).encode())
- def log_message(self,*args):pass
-if __name__=='__main__':ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8000'))),Handler).serve_forever()
+# One persistent connection per device; bounded snapshot rate, no polling queue.
+clients=set()
+def execute(a):
+ try:
+  with lock:return 200,action(a)
+ except (AssertionError,ValueError,TypeError,KeyError) as e:return 400,{'error':str(e)}
+async def api(request):
+ try:a=await request.json();status,out=execute(a);return web.json_response(out,status=status)
+ except (ValueError,TypeError):return web.json_response({'error':'Invalid request'},status=400)
+async def page(request):
+ f=ROOT/('solo.html' if request.path=='/solo' else 'index.html');return web.FileResponse(f,headers={'Cache-Control':'no-cache'})
+async def websocket(request):
+ ws=web.WebSocketResponse(heartbeat=20,max_msg_size=200000);await ws.prepare(request)
+ client={'ws':ws,'auth':None,'sending':False};clients.add(ws)
+ # Each socket has a single snapshot writer; slow clients skip frames rather than queue them.
+ async def snapshots():
+  while not ws.closed:
+   await asyncio.sleep(.10 if client.get('phase')=='running' else .30)
+   a=client['auth']
+   if a:
+    status,out=execute(dict(a,op='state'))
+    if status==200:
+     client['phase']=out['phase'];out.pop('bank',None);await ws.send_json({'type':'state','data':out},dumps=compact)
+    else:await ws.send_json({'type':'error','error':out['error']});break
+ task=asyncio.create_task(snapshots())
+ try:
+  async for msg in ws:
+   if msg.type!=WSMsgType.TEXT:continue
+   try:
+    a=json.loads(msg.data);op=a.get('op');rid=a.get('rid')
+    if op=='bind':
+     status,out=execute(dict(a,op='state'))
+     if status==200:client['auth']={k:a[k] for k in ['code','token']};client['phase']=out['phase']
+    elif not client['auth']:status,out=400,{'error':'Not authenticated'}
+    elif op=='ping':status,out=200,{'pong':True}
+    else:
+     a.update(client['auth']);a['_fast']=op=='move';status,out=execute(a)
+    if rid is not None:await ws.send_json({'type':'reply','rid':rid,'status':status,'data':out},dumps=compact)
+   except (ValueError,TypeError,KeyError,AttributeError):continue
+ finally:
+  task.cancel();clients.discard(ws)
+  try:await task
+  except (asyncio.CancelledError,ConnectionError):pass
+ return ws
+def compact(obj):return json.dumps(obj,ensure_ascii=False,separators=(',',':'))
+if __name__=='__main__':
+ app=web.Application(client_max_size=200000);app.router.add_get('/',page);app.router.add_get('/solo',page);app.router.add_post('/api',api);app.router.add_get('/ws',websocket);web.run_app(app,host='0.0.0.0',port=int(os.getenv('PORT','8000')),access_log=None)

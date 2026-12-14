@@ -1,0 +1,11 @@
+Bubble Battle v0.4 - performance update
+
+1. Export existing CSV records before redeploying; free Render storage is ephemeral.
+2. Upload index.html, server.py and requirements.txt to the repository root, in one commit. Keep existing solo.html and README.md.
+3. Render Settings > Build Command: pip install -r requirements.txt
+4. Start Command stays: python server.py
+5. Keep the existing Free instance and service URL. Deploy latest commit if needed.
+6. Refresh the game page on all phones. Check that the WebSocket indicator connects, then test a room with 2-3 players before a full class.
+
+Transport: persistent WebSocket, 10 Hz running snapshots, 20 Hz server simulation, local render prediction and smoothing. Server still validates answers, scores and abilities. Automatic reconnect retains the same session only while the server still holds the room and player.
+Local test: 40 simulated websocket clients joined and received questions; one correct answer and dash, movement, teacher pause/resume/stop and saved history verified. Not a Render load test or mobile browser test.
