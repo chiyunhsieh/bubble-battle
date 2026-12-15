@@ -25,7 +25,7 @@ def ask(r,p):
  if not p['deck']:p['deck']=random.sample(range(len(r['qs'])),len(r['qs']))
  q=r['qs'][p['deck'].pop()];p['q']=dict(q,opts=random.sample(q['opts'],4),id=secrets.token_hex(8))
 def reset(p):
- p.update(xy=spawn(),study=0,play=0,correct=0,attempts=0,combo=0,charges=0,shield=0,waves=0,splits=0,split=0,boost=0,dead=0,safe=3,mass=0,dx=0,dy=0,seen=time.monotonic(),wrong=[],wasdead=False,deck=[],q=None,next=0,feedback='',audio={})
+ p.update(xy=spawn(),study=0,play=0,correct=0,attempts=0,combo=0,charges=0,shield=0,waves=0,splits=0,split=0,shrunken=0,wavefx=0,origin=[0,0],boost=0,dead=0,safe=3,mass=0,dx=0,dy=0,seen=time.monotonic(),wrong=[],wasdead=False,deck=[],q=None,next=0,feedback='',audio={})
 def score(r,p):return round((p['study']*r['weight']+p['play']*(100-r['weight']))/100,1)
 def results(r):return sorted([dict(name=p['name'],team=p['team'],score=score(r,p),correct=p['correct'],attempts=p['attempts'],wrong=p['wrong']) for p in r['players'].values()],key=lambda p:-p['score'])
 def finish(r):
@@ -38,29 +38,32 @@ def dist(a,b):return math.dist(a['xy'],b['xy'])
 def enemy(r,a,b):return r['mode']=='solo' or r['mode']=='team' and a['team']!=b['team']
 def sound(p,k):
  e=p.setdefault('audio',{});e[k]=e.get(k,0)+1
+def radius(p):return (15+min(22,p['mass']/9))*(.62 if p['shrunken'] else 1)
+def satellite(p):
+ r=radius(p);sr=r*.85;return [max(sr,min(W-sr,p['xy'][0]+r+sr+5)),p['xy'][1]],sr
 def hit(a,b):
  if b['shield']:b['shield']=0;b['safe']=2;sound(b,'block');return
- n=min(40,b['play']);b['play']-=n;a['play']+=n;b.update(dead=3,mass=0,boost=0,split=0);sound(a,'eat');sound(b,'eaten')
+ n=min(40,b['play']);b['play']-=n;a['play']+=n;b.update(dead=3,mass=0,boost=0,split=0,shrunken=0);sound(a,'eat');sound(b,'eaten')
 def tick(r,dt):
  if r['phase']!='running':return
  old=r['left'];r['left']=max(0,old-dt);r['zone']=115*(1-r['left']/r['duration']) if r['shrink'] else 0
  ps=list(r['players'].values()); now=time.monotonic()
  for p in ps:
-  for k in ['safe','boost','split','dead']:p[k]=max(0,p[k]-dt)
+  for k in ['safe','boost','split','dead','shrunken','wavefx']:p[k]=max(0,p[k]-dt)
   if p['dead']:continue
   if p.get('wasdead'):p['xy']=spawn();p['safe']=3;p['wasdead']=False;sound(p,'revive')
   if now-p['seen']<1:move(p,p['dx'],p['dy'],260 if p['boost'] else 155 if p['split'] else 125,dt)
-  z=r['zone'];x,y=p['xy'];rad=15+min(22,p['mass']/9)
+  z=r['zone'];x,y=p['xy'];rad=radius(p);sat,sr=satellite(p)
   if z and not(z<x<W-z and z<y<H-z):move(p,W/2-x,H/2-y,95,dt);p['mass']=max(0,p['mass']-dt*8)
   for i,d in enumerate(r['dots']):
-   if math.dist(p['xy'],d)<rad+4 or p['split'] and math.dist([x+35,y],d)<16:p['play']+=2;p['mass']+=1;r['dots'][i]=spawn()
+   if math.dist(p['xy'],d)<rad+4 or p['split'] and math.dist(sat,d)<sr+4:p['play']+=2;p['mass']+=1;r['dots'][i]=spawn()
   if r['mode']=='boss' and int(old/8)!=int(r['left']/8) and math.dist(p['xy'],[W/2,H/2])<130 and not p['safe']:
    if p['shield']:p['shield']=0;sound(p,'block')
    else:p['dead']=3;p['wasdead']=True;p['mass']=0;sound(p,'eaten')
  for i,a in enumerate(ps):
   for b in ps[i+1:]:
    if a['dead'] or b['dead'] or a['safe'] or b['safe'] or not enemy(r,a,b):continue
-   big,small=sorted([a,b],key=lambda p:(bool(p['boost']),p['mass']),reverse=True);ra=15+min(22,big['mass']/9);rb=15+min(22,small['mass']/9)
+   big,small=sorted([a,b],key=lambda p:(bool(p['boost']),p['mass']),reverse=True);ra=radius(big);rb=radius(small)
    if dist(big,small)<ra+rb*.3 and (ra>rb*1.22 or big['boost']):hit(big,small);small['wasdead']=bool(small['dead'])
  if r['left']<=0 or r['mode']=='boss' and r['boss']<=0:finish(r)
 def loop():
@@ -72,7 +75,7 @@ def loop():
   last=now
 threading.Thread(target=loop,daemon=True).start()
 def state(r,p,host):
- out={k:r[k] for k in ['code','phase','mode','duration','left','boss','zone','dots','weight']};out['round']=r.get('round','');out['players']=[dict(name=a['name'],team=a['team'],xy=[round(v,2) for v in a['xy']],mass=a['mass'],dead=a['dead'],safe=a['safe'],boost=a['boost'],shield=a['shield'],split=a['split'],score=score(r,a),id=a['public']) for i,a in r['players'].items()];out['ranking']=sorted([dict(name=a['name'],team=a['team'],score=score(r,a),correct=a['correct'],attempts=a['attempts']) for a in r['players'].values()],key=lambda a:-a['score'])
+ out={k:r[k] for k in ['code','phase','mode','duration','left','boss','zone','dots','weight']};out['round']=r.get('round','');out['players']=[dict(name=a['name'],team=a['team'],xy=[round(v,2) for v in a['xy']],mass=a['mass'],dead=a['dead'],safe=a['safe'],boost=a['boost'],shield=a['shield'],split=a['split'],shrunken=a['shrunken'],wavefx=a['wavefx'],origin=a['origin'],score=score(r,a),id=a['public']) for i,a in r['players'].items()];out['ranking']=sorted([dict(name=a['name'],team=a['team'],score=score(r,a),correct=a['correct'],attempts=a['attempts']) for a in r['players'].values()],key=lambda a:-a['score'])
  if p:
   out['public']=p['public'];out['me']={k:p[k] for k in ['correct','attempts','combo','charges','waves','splits','shield','feedback','dead','audio']};out['me']['wrong']=p['wrong'] if r['phase']=='finished' else [];out['q']={k:v for k,v in p['q'].items() if k!='answer'} if p['q'] and time.monotonic()>=p['next'] else None
  if host:out['bank']=r['bank'];out['shrink']=r['shrink'];out['results']=results(r) if r['phase']=='finished' else []
@@ -121,13 +124,13 @@ def action(a):
   if k=='dash' and p['charges'] and not p['boost']:p['charges']-=1;p['boost']=3;sound(p,'dash')
   if k=='split' and p['splits'] and not p['split']:p['splits']-=1;p['split']=8;sound(p,'split')
   if k=='wave' and p['waves']:
-   p['waves']-=1;sound(p,'wave')
+   p['waves']-=1;p['wavefx']=.85;p['origin']=list(p['xy']);sound(p,'wave')
    if r['mode']=='boss':r['boss']=max(0,r['boss']-80)
    else:
     for b in r['players'].values():
-     if b is not p and not b['dead'] and enemy(r,p,b) and dist(p,b)<145:
+     if b is not p and not b['dead'] and enemy(r,p,b) and dist(p,b)<180:
       if b['shield']:b['shield']=0;sound(b,'block')
-      else:n=min(15,b['play']);b['play']-=n;p['play']+=n;b['mass']=max(0,b['mass']-12)
+      else:n=min(25,b['play']);b['play']-=n;p['play']+=n;b['mass']*=.35;b['shrunken']=4
  return state(r,p,host)
 # One persistent connection per device; bounded snapshot rate, no polling queue.
 clients=set()
